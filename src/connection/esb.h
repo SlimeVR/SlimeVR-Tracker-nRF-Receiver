@@ -27,7 +27,7 @@
 #include <zephyr/kernel.h>
 
 #define ESB_VERSION 2
-#define PROTOCOL_VERSION 2
+#define PROTOCOL_VERSION 3
 
 #define ESB_PACKET_MAX_SIZE 17
 #define ESB_PACKET_DATA_LEGACY_SIZE 16
@@ -123,6 +123,8 @@ void esb_packet_stat(uint8_t tracker_id, uint8_t packet_number, uint8_t packet_i
 void esb_set_state(enum esb_dongle_state state);
 bool esb_wait_state_change(enum esb_dongle_state from_state, uint32_t timeout_ms);
 enum esb_dongle_state esb_get_state();
+void esb_remove_pair(uint8_t tracker_id);
+uint64_t esb_get_tracker_addr(uint8_t tracker_id);
 
 /*
  * Best channels and frequencies to use:
