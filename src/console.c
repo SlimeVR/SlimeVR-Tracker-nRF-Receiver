@@ -175,6 +175,8 @@ static void print_help(void)
 	printk("pair                         Enter pairing mode\n");
 	printk("exit                         Exit pairing mode\n");
 	printk("clear                        Clear stored devices\n");
+	printk("suspend                      Suspend radio communications\n");
+	printk("pong                         Only reply to ping commands\n");
 #if DFU_EXISTS
 	printk("\ndfu                          Enter DFU bootloader\n");
 #endif
@@ -200,6 +202,8 @@ static void console_thread(void)
 	const char command_add[] = "add";
 	const char command_ping[] = "ping";
 	const char command_clear[] = "clear";
+	const char command_pong[] = "pong";
+	const char command_suspend[] = "suspend";
 #if DFU_EXISTS
 	const char command_dfu[] = "dfu";
 #endif
@@ -256,6 +260,16 @@ static void console_thread(void)
 			uint64_t channel = parse_u64(argv[2], 10);
 			printk("Sending PING to %012llx on channel %d\n", addr, (int) channel);
 			esb_ping(addr, channel);
+		}
+		else if (strcmp(argv[0], command_pong) == 0)
+		{
+			esb_set_state(PONG);
+			printk("Not accepting pairing requests. Reboot to restore.");
+		}
+		else if (strcmp(argv[0], command_suspend) == 0)
+		{
+			esb_set_state(SUSPENDED);
+			printk("Suspending radio communications. Reboot to restore.");
 		}
 		else if (strcmp(line, command_list) == 0)
 		{

@@ -91,6 +91,23 @@ extern uint8_t stored_trackers;
 extern uint64_t stored_tracker_addr[MAX_TRACKERS];
 extern struct k_msgq tracker_queues[MAX_TRACKERS];
 
+enum esb_dongle_state {
+	CHANNEL_OCCUPANCY_CHECK,
+	CHANNEL_ENERGY_SCAN,
+	ACTIVE,
+	NO_CHANNELS,
+	SUSPENDED,
+	SEND_PING,
+	PONG
+};
+
+struct ping_request_t {
+	uint64_t target;
+	uint64_t time;
+	uint8_t channel;
+	enum esb_dongle_state return_state;
+};
+
 void event_handler(struct esb_evt const *event);
 void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struct esb_payload *ack_payload, bool *has_ack_payload);
 int clocks_start(void);
@@ -103,18 +120,9 @@ void esb_clear(void);
 void esb_ping(uint64_t receiver_addr, uint8_t channel);
 void esb_tracker_message(uint8_t * data, int length);
 void esb_packet_stat(uint8_t tracker_id, uint8_t packet_number, uint8_t packet_id, bool window_hit);
-
-struct ping_request_t {
-	uint64_t target;
-	uint64_t time;
-	uint8_t channel;
-};
-
-enum dongle_state {
-	CHANNEL_SELECT,
-	ACTIVE,
-	NO_CHANNELS
-};
+void esb_set_state(enum esb_dongle_state state);
+bool esb_wait_state_change(enum esb_dongle_state from_state, uint32_t timeout_ms);
+enum esb_dongle_state esb_get_state();
 
 /*
  * Best channels and frequencies to use:

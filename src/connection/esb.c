@@ -59,7 +59,7 @@ static bool esb_advertize = false;
 static uint8_t esb_channel = ESB_RIMARY_ADVERTISEMENT_CHANNEL;
 static bool accepts_pairing = true;
 static uint8_t currentChannelBundle = 0;
-static enum dongle_state dongle_state = CHANNEL_SELECT;
+static enum esb_dongle_state dongle_state = CHANNEL_OCCUPANCY_CHECK;
 static uint64_t channel_discovery_time = 0;
 static bool write_stored_trackers = false;
 static struct ping_request_t ping_request;
@@ -95,6 +95,24 @@ bool is_rotation_packet(uint8_t pid) {
 struct con_stat statistics[MAX_TRACKERS];
 // struct packet_stat packets_statistics[2048];
 // uint16_t next_packet_statistics = 0;
+
+void esb_set_state(enum esb_dongle_state state) {
+	enum esb_dongle_state old_state = dongle_state;
+	dongle_state = state;
+	LOG_INF("ESB state change: %d -> %d", old_state, state);
+}
+
+bool esb_wait_state_change(enum esb_dongle_state from_state, uint32_t timeout_ms) {
+	uint64_t start = k_uptime_get();
+	while(dongle_state == from_state && start + timeout_ms > k_uptime_get()) {
+		k_msleep(1);
+	}
+	return dongle_state != from_state;
+}
+
+enum esb_dongle_state esb_get_state() {
+	return dongle_state;
+}
 
 // Use this to generate ACK packet to send to tracker when we receive data from it
 // Ideally, it should return as fast as possible
@@ -147,7 +165,13 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 			}
 			ack_payload->data[1] = ESB_PACKET_CONTROL_PAIR_RESPONSE;
 			uint64_t tracker_hwid = *((uint64_t *) &pdu_data[3]) & 0xFFFFFFFFFFFF;
-			uint8_t response = rssi > ESB_RSSI_PAIRING_SIGNAL_STRENGTH ? ESB_STATUS_WEAK_SIGNAL : accepts_pairing ? esb_add_pair(tracker_hwid) : ESB_STATUS_NOT_ACCEPTING;
+			uint8_t response;
+			if(esb_get_state() != ACTIVE || !accepts_pairing)
+				response = ESB_STATUS_NOT_ACCEPTING;
+			else if(rssi > ESB_RSSI_PAIRING_SIGNAL_STRENGTH)
+				response = ESB_STATUS_WEAK_SIGNAL;
+			else
+				response = esb_add_pair(tracker_hwid);
 			if(response >= ESB_STATUS_ERROR) {
 				LOG_INF("Can't add tracker %012llX, reason: %d (rssi %d)", tracker_hwid, response, -rssi);
 			} else {
@@ -437,10 +461,11 @@ void esb_ping(uint64_t receiver_addr, uint8_t channel) {
 	ping_request.target = receiver_addr;
 	ping_request.time = k_uptime_ticks();
 	ping_request.channel = channel;
+	ping_request.return_state = esb_get_state();
+	esb_set_state(SEND_PING);
 }
 
-int clocks_start(void)
-{
+int clocks_start(void) {
 	int err;
 	int res;
 	struct onoff_manager *clk_mgr;
@@ -561,8 +586,17 @@ int esb_initialize(bool tx, bool advertize)
 	}
 	int32_t ch;
 	esb_get_rf_channel(&ch);
+	if(!tx) {
+		err = esb_start_rx();
+		if(err) {
+			k_msleep(2000);
+			LOG_ERR("ESB start RX failed: %d", err);
+			set_status(SYS_STATUS_CONNECTION_ERROR, true);
+			esb_initialized = false;
+			return err;
+		}
+	}
 	LOG_INF("Initialized ESB, %sX mode ch %d, address %08X", tx ? "T" : "R", ch, *((uint32_t *) &base_addr_1[0]));
-
 	esb_initialized = true;
 	return 0;
 }
@@ -676,25 +710,35 @@ void prepare_ping_packet() {
 	tx_payload_dongle_sate.pipe = 0; // Send ping on broadcast address
 }
 
+void esb_set_channel(uint8_t ch) {
+	esb_channel = ch;
+}
+
+uint8_t esb_get_channel() {
+	return esb_channel;
+}
+
 void use_channel(uint8_t bundle_id) {
 	currentChannelBundle = bundle_id;
-	esb_channel = ESB_ALLOWED_CHANNEL_BUNDLES[bundle_id];
-	LOG_INF("Found an empty channel %d (id %d)", esb_channel, bundle_id);
-
-	esb_initialize(false, false);
-	dongle_state = ACTIVE;
+	esb_set_channel(ESB_ALLOWED_CHANNEL_BUNDLES[bundle_id]);
 }
 
 void pick_channels() {
+	esb_initialize(false, true);
 	channel_discovery_time = k_uptime_get() + ESB_CHANNEL_DISCOVERY_TIME;
-	while(dongle_state == CHANNEL_SELECT && channel_discovery_time > k_uptime_get()) {
+	while(esb_get_state() == CHANNEL_OCCUPANCY_CHECK && channel_discovery_time > k_uptime_get()) {
 		// Listen to advertisement packets and wait for our spot
 		k_msleep(10);
 	}
-	if(dongle_state == CHANNEL_SELECT) {
+	if(esb_get_state() == CHANNEL_OCCUPANCY_CHECK)
+		esb_set_state(CHANNEL_ENERGY_SCAN);
+}
+
+void scan_channels() {
+	if(esb_get_state() == CHANNEL_ENERGY_SCAN) {
 		esb_deinitialize();
 		ed_configure_radio();
-		LOG_INF("Scanning channel for occupancy..");
+		LOG_INF("Scanning channels for occupancy..");
 		uint8_t found_channel = 255;
 		uint8_t channel_energy = 255;
 		for(int i = 0; i < sizeof(ESB_ALLOWED_CHANNEL_BUNDLES); ++i) {
@@ -719,23 +763,103 @@ void pick_channels() {
 				}
 				LOG_INF("Channel %d, energy %d", channel, energy);
 				if(energy == 0) {
-					use_channel(i);
-					return;
+					found_channel = i;
+					break;
 				} else if(energy < channel_energy) {
 					channel_energy = energy;
 					found_channel = i;
 				}
 			}
 			k_msleep(1);
+			if(esb_get_state() != CHANNEL_ENERGY_SCAN) {
+				LOG_INF("Dongle state changed, breaking channel search...");
+				break;
+			}
 		}
 		if(found_channel != 255) {
+			LOG_INF("Found an empty channel %d (id %d)", ESB_ALLOWED_CHANNEL_BUNDLES[found_channel], found_channel);
 			use_channel(found_channel);
+			if(esb_get_state() == CHANNEL_ENERGY_SCAN)
+				esb_set_state(ACTIVE);
+		} else {
+			LOG_WRN("No empty channel found");
 		}
 	}
 }
 
-static void esb_thread(void)
-{
+void esb_send_ping() {
+	uint8_t ch = esb_get_channel();
+
+	esb_set_channel(ping_request.channel);
+	uint8_t ret = esb_initialize(true, false);
+	if(ret == 0) {
+		prepare_ping_packet();
+
+		esb_write_payload(&tx_payload_dongle_sate);
+		esb_start_tx();
+		while(!esb_is_idle())
+			k_sleep(K_TICKS(1));
+		k_msleep(10);
+	} else {
+		LOG_ERR("Cancelling ping, err %d", ret);
+	}
+	esb_set_channel(ch);
+	esb_set_state(ping_request.return_state);
+}
+
+void esb_run_active() {
+	static bool was_dongle_window = false;
+	static uint8_t status_timing_shift = 0;
+#if FREQUENCY_HOPPING
+	static uint32_t last_slot = 0;
+	static uint32_t current_slot = 0;
+	while(last_slot == current_slot) {
+		k_sleep(K_TICKS(1));
+		current_slot = tdma_get_slot(tdma_get_timer());
+	}
+	last_slot = current_slot;
+#endif
+#if CONFIG_BTF_DUT
+	LOG_INF("[DUT] Packets received: %d, packets lost: %d, repeats: %d. Loss: %d%%", statistics[0].packets_received, statistics[0].packets_lost, statistics[0].repeat_packets,
+		statistics[0].packets_received == 0 ? 0 : 100 * statistics[0].packets_lost / (statistics[0].packets_lost + statistics[0].packets_received));
+	statistics[0].packets_lost = 0;
+	statistics[0].packets_received = 0;
+	statistics[0].repeat_packets = 0;
+	k_msleep(1000);
+	continue;
+#endif
+	if(is_dongle_window()) {
+		if(!was_dongle_window) {
+			was_dongle_window = true;
+
+			esb_initialize(true, true);
+
+			// TODO : Send on secondary channel
+			for(int i = 0; i < 3; ++i) {
+				prepare_dongle_sate_packet();
+				esb_write_payload(&tx_payload_dongle_sate);
+				esb_start_tx();
+				while(!esb_is_idle())
+					k_sleep(K_TICKS(1));
+				k_sleep(K_TICKS(1 + (status_timing_shift++ % 3)));
+			}
+			if(!is_dongle_window()) {
+				LOG_WRN("Took too long in dongle window!");
+			}
+		}
+	} else {
+		esb_initialize(false, false);
+		was_dongle_window = false;
+#if FREQUENCY_HOPPING
+		esb_stop_rx();
+		currentESBChannel = ESB_ALLOWED_CHANNEL_BUNDLES[(current_slot) % 10];
+		esb_set_rf_channel(currentESBChannel);
+		esb_start_rx();
+#endif
+	}
+}
+
+static void esb_thread(void) {
 #if SWEEP_TEST || RSSI_SCAN || ED_SCAN || CONFIG_BTF_DUT
 	k_msleep(5000);
 #endif
@@ -744,7 +868,6 @@ static void esb_thread(void)
         k_msgq_init(&tracker_queues[i], queue_buffers[i], sizeof(tracker_packet_t), ESB_TRACKER_QUEUE_SIZE);
     }
 	tdma_init();
-
 	clocks_start();
 
 	sys_read(STORED_TRACKERS, &stored_trackers, sizeof(stored_trackers));
@@ -757,107 +880,49 @@ static void esb_thread(void)
 #endif
 
 	esb_set_addr();
-	esb_initialize(false, true);
 #if SWEEP_TEST
 	sweep_run();
 #endif
-	esb_start_rx();
 
 #if CONFIG_BTF_DUT
 	esb_channel = 50;
 	esb_initialize(false, false);
 	esb_start_rx();
 	dongle_state = ACTIVE;
-#else
-	pick_channels();
 #endif
 
 	set_led(SYS_LED_PATTERN_ACTIVE_PERSIST, SYS_LED_PRIORITY_SYSTEM);
 
-	bool was_dongle_window = false;
-	uint8_t status_timing_shift = 0;
-	uint32_t last_slot = 0;
-	uint32_t current_slot = 0;
-
-	while(dongle_state == ACTIVE) {
+	while(1) {
 		if(write_stored_trackers) {
 			write_stored_trackers = false;
 			for (int i = 0; i < stored_trackers; i++)
 				sys_write(STORED_ADDR_0 + i, NULL, &stored_tracker_addr[i], sizeof(stored_tracker_addr[0]));
 			sys_write(STORED_TRACKERS, NULL, &stored_trackers, sizeof(stored_trackers));
 		}
-		// if(new_paired_address != 0) {
-		// 	esb_add_pair(new_paired_address, false);
-		// 	set_led(SYS_LED_PATTERN_ONESHOT_PROGRESS, SYS_LED_PRIORITY_HIGHEST);
-		// 	new_paired_address = 0;
-		// }
-#if FREQUENCY_HOPPING
-		while(last_slot == current_slot) {
-			k_sleep(K_TICKS(1));
-			current_slot = tdma_get_slot(tdma_get_timer());
-		}
-#endif
-		last_slot = current_slot;
-#if CONFIG_BTF_DUT
-		LOG_INF("[DUT] Packets received: %d, packets lost: %d, repeats: %d. Loss: %d%%", statistics[0].packets_received, statistics[0].packets_lost, statistics[0].repeat_packets,
-			statistics[0].packets_received == 0 ? 0 : 100 * statistics[0].packets_lost / (statistics[0].packets_lost + statistics[0].packets_received));
-		statistics[0].packets_lost = 0;
-		statistics[0].packets_received = 0;
-		statistics[0].repeat_packets = 0;
-		k_msleep(1000);
-		continue;
-#endif
-		if(is_dongle_window()) {
-			if(!was_dongle_window) {
-				was_dongle_window = true;
-
+		switch(esb_get_state()) {
+			case CHANNEL_OCCUPANCY_CHECK:
+				pick_channels();
+			break;
+			case CHANNEL_ENERGY_SCAN:
+				scan_channels();
+			break;
+			case ACTIVE:
+			case PONG:
+				esb_run_active();
+			break;
+			case SEND_PING:
+				esb_send_ping();
+			break;
+			case NO_CHANNELS:
+				k_msleep(10000); // Retry in 10 seconds
+				if(esb_get_state() == NO_CHANNELS)
+					esb_set_state(CHANNEL_OCCUPANCY_CHECK);
+			break;
+			case SUSPENDED:
 				esb_deinitialize();
-				esb_initialize(true, true);
-
-				// TODO : Send on secondary channel
-				for(int i = 0; i < 3; ++i) {
-					prepare_dongle_sate_packet();
-					esb_write_payload(&tx_payload_dongle_sate);
-					esb_start_tx();
-					while(!esb_is_idle())
-						k_sleep(K_TICKS(1));
-					k_sleep(K_TICKS(1 + (status_timing_shift++ % 3)));
-				}
-				esb_deinitialize();
-
-				if(ping_request.target != 0) {
-					prepare_ping_packet();
-					uint8_t ch = esb_channel;
-					esb_channel = ping_request.channel;
-					esb_initialize(true, false);
-
-					esb_write_payload(&tx_payload_dongle_sate);
-					esb_start_tx();
-					while(!esb_is_idle())
-						k_sleep(K_TICKS(1));
-					k_msleep(10);
-					ping_request.target = 0;
-
-					esb_deinitialize();
-					esb_channel = ch;
-				}
-
-				esb_initialize(false, false);
-				esb_start_rx();
-				if(!is_dongle_window()) {
-					LOG_WRN("Took too long in dongle window!");
-				}
-			}
-		} else {
-			was_dongle_window = false;
-#if FREQUENCY_HOPPING
-			esb_stop_rx();
-			currentESBChannel = ESB_ALLOWED_CHANNEL_BUNDLES[(current_slot) % 10];
-			esb_set_rf_channel(currentESBChannel);
-			esb_start_rx();
-#else
-			k_msleep(1);
-#endif
+			break;
 		}
+		k_msleep(1);
 	}
 }
