@@ -104,6 +104,7 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 	#if SWEEP_TEST
 		return;
 	#endif
+	uint8_t rssi = nrf_radio_rssi_sample_get(NRF_RADIO);
 	const uint8_t packet_id = pdu_data[1];
 	const uint8_t packet_number = pdu_data[0]; // Sequence number
 	if(pipe_id == 0) {
@@ -131,7 +132,7 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 #if CONFIG_BTF_DUT
 			esb_packet_stat(0, packet_number, packet_id, true);
 #else
-			LOG_INF("Ping packet received from %012llX", tracker_hwid);
+			LOG_INF("Ping packet received from %012llX, rssi %d", tracker_hwid, rssi);
 #endif
 			return;
 		}
@@ -146,14 +147,14 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 			}
 			ack_payload->data[1] = ESB_PACKET_CONTROL_PAIR_RESPONSE;
 			uint64_t tracker_hwid = *((uint64_t *) &pdu_data[3]) & 0xFFFFFFFFFFFF;
-			uint8_t response = accepts_pairing ? esb_add_pair(tracker_hwid) : ESB_STATUS_NOT_ACCEPTING; // TODO Can we???
+			uint8_t response = rssi > ESB_RSSI_PAIRING_SIGNAL_STRENGTH ? ESB_STATUS_WEAK_SIGNAL : accepts_pairing ? esb_add_pair(tracker_hwid) : ESB_STATUS_NOT_ACCEPTING;
 			if(response >= ESB_STATUS_ERROR) {
-				LOG_INF("Can't add tracker %012llX, reason: %d", tracker_hwid, response);
+				LOG_INF("Can't add tracker %012llX, reason: %d (rssi %d)", tracker_hwid, response, -rssi);
 			} else {
-				LOG_INF("Added tracker %012llX with tracker id %d", tracker_hwid, response);
+				LOG_INF("Added tracker %012llX with tracker id %d (rssi %d)", tracker_hwid, response, -rssi);
 			}
 			ack_payload->data[2] = response;
-			uint64_t *addr = (uint64_t *)NRF_FICR->DEVICEADDR; // Use device address as unique identifier (although it is not actually guaranteed, see datasheet)
+			uint64_t *addr = (uint64_t *)NRF_FICR->DEVICEADDR;
 			memcpy(&ack_payload->data[3], addr, 6);
 			memcpy(&ack_payload->data[9], &tracker_hwid, 6);
 			ack_payload->length = 15;
