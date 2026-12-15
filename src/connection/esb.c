@@ -68,14 +68,16 @@ uint64_t stored_tracker_addr[MAX_TRACKERS] = {0};
 struct k_msgq tracker_queues[MAX_TRACKERS];
 static char __aligned(4) queue_buffers[MAX_TRACKERS][ESB_TRACKER_QUEUE_SIZE * sizeof(tracker_packet_t)];
 uint8_t last_rssi[MAX_TRACKERS] = {0};
+uint16_t all_packets_rcvd_ack;
+uint16_t all_packets_rcvd;
 
 struct con_stat {
-	uint8_t packets_received;
-	uint8_t packets_lost;
-	uint8_t windows_hit;
-	uint8_t windows_missed;
+	uint16_t packets_received;
+	uint16_t packets_lost;
+	uint16_t windows_hit;
+	uint16_t windows_missed;
 	uint8_t last_packet_number;
-	uint8_t repeat_packets;
+	uint16_t repeat_packets;
 	uint8_t max_gap;
 	uint8_t last_rotation_packet;
 	uint8_t max_rotation_gap;
@@ -122,6 +124,7 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 	#if SWEEP_TEST
 		return;
 	#endif
+	all_packets_rcvd_ack++;
 	uint8_t rssi = nrf_radio_rssi_sample_get(NRF_RADIO);
 	const uint8_t packet_id = pdu_data[1];
 	const uint8_t packet_number = pdu_data[0]; // Sequence number
@@ -147,9 +150,7 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 			memcpy(&ack_payload->data[2], &tracker_hwid, 6);
 			ack_payload->length = 14;
 			*has_ack_payload = true;
-#if CONFIG_BTF_DUT
-			esb_packet_stat(0, packet_number, packet_id, true);
-#else
+#if !CONFIG_BTF_DUT
 			LOG_INF("Ping packet received from %012llX, rssi %d", tracker_hwid, rssi);
 #endif
 			return;
@@ -254,7 +255,6 @@ void ack_handler(uint8_t *pdu_data, uint8_t data_length, uint32_t pipe_id, struc
 			*has_ack_payload = true;
 		}
 
-		esb_packet_stat(tracker_id, packet_number, packet_id, current_window == tracker_window);
 		// uint16_t packet_n = next_packet_statistics++;
 		// packets_statistics[packet_n].tracker_id = tracker_id;
 		// packets_statistics[packet_n].corect_window = tracker_window;
@@ -320,6 +320,7 @@ void event_handler(struct esb_evt const *event)
 				LOG_WRN("Error while reading rx packet: %d", err);
 				return;
 			}
+			all_packets_rcvd++;
 			if(rx_payload.length < 3) {
 #if SWEEP_TEST
 				sweep_short_packet();
@@ -369,8 +370,15 @@ void event_handler(struct esb_evt const *event)
 				break;
 				case ESB_PACKET_DONGLE_CONNECT:
 				case ESB_PACKET_CONTROL_PAIR_REQEST:
+					// Handled in ack_handler
+				break;
 				case ESB_PACKET_CONTROL_PING:
-					// Handled in ack handler
+					#if CONFIG_BTF_DUT
+						if(rx_payload.length < 14) {
+							return;
+						}
+						esb_packet_stat(0, rx_payload.data[0], rx_payload.data[1], true);
+					#endif
 				break;
 				case ESB_PACKET_CONTROL_PONG:
 					if(rx_payload.length < 14) {
@@ -399,7 +407,8 @@ void event_handler(struct esb_evt const *event)
 				uint8_t tracker_id = rx_payload.data[2];
 				if (tracker_id >= stored_trackers) // not a stored tracker
 					continue;
-				if(tdma_get_tracker_window(tracker_id) == TDMA_WRONG_WINDOW) // Tracker doesn't have a window, refuse its packets
+				uint8_t tracker_window = tdma_get_tracker_window(tracker_id);
+				if(tracker_window == TDMA_WRONG_WINDOW) // Tracker doesn't have a window, refuse its packets
 					break;
 				last_rssi[tracker_id] = rx_payload.rssi;
 				// Legacy packets
@@ -429,6 +438,9 @@ void event_handler(struct esb_evt const *event)
 						rx_payload.data[3] = rx_payload.rssi;
 					hid_write_packet_n(rx_payload.data, rx_payload.length); // write to hid endpoint
 				}
+				uint32_t current_slot = tdma_get_slot(tdma_get_timer());
+				uint8_t current_window = tdma_get_window(current_slot);
+				esb_packet_stat(tracker_id, rx_payload.data[0], rx_payload.data[1], current_window == tracker_window);
 			}
 		}
 	}
@@ -820,13 +832,15 @@ void esb_run_active() {
 	last_slot = current_slot;
 #endif
 #if CONFIG_BTF_DUT
-	LOG_INF("[DUT] Packets received: %d, packets lost: %d, repeats: %d. Loss: %d%%", statistics[0].packets_received, statistics[0].packets_lost, statistics[0].repeat_packets,
-		statistics[0].packets_received == 0 ? 0 : 100 * statistics[0].packets_lost / (statistics[0].packets_lost + statistics[0].packets_received));
+	LOG_INF("[DUT] Packets received: %d, packets lost: %d, repeats: %d. Loss: %d%%. All packets rcvd: %d, in ack: %d", statistics[0].packets_received, statistics[0].packets_lost, statistics[0].repeat_packets,
+		statistics[0].packets_received == 0 ? 0 : 100 * statistics[0].packets_lost / (statistics[0].packets_lost + statistics[0].packets_received), all_packets_rcvd, all_packets_rcvd_ack);
 	statistics[0].packets_lost = 0;
 	statistics[0].packets_received = 0;
 	statistics[0].repeat_packets = 0;
+	all_packets_rcvd = 0;
+	all_packets_rcvd_ack = 0;
 	k_msleep(1000);
-	continue;
+	return;
 #endif
 	if(is_dongle_window()) {
 		if(!was_dongle_window) {
@@ -885,7 +899,7 @@ static void esb_thread(void) {
 #endif
 
 #if CONFIG_BTF_DUT
-	esb_channel = 50;
+	esb_channel = 54;
 	esb_initialize(false, false);
 	esb_start_rx();
 	dongle_state = ACTIVE;
