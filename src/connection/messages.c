@@ -63,7 +63,7 @@ void msg_send_tracker_info(uint8_t tracker_id) {
     uint64_t tracker_addr = esb_get_tracker_addr(tracker_id);
     packet_trackers_list_t tracker_packet;
     tracker_packet.packet_id = SERVER_PACKET_TRACKERS_LIST;
-    tracker_packet.sensors_num = 1; // TODO : Tracker sensors qtty and send it to the server maybe probably
+    tracker_packet.sensors_num = 0; // TODO : Tracker sensors qtty and send it to the server maybe probably
     tracker_packet.tracker_hwid = tracker_addr;
     tracker_packet.tracker_id = tracker_id;
     // TODO Better status check
