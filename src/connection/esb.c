@@ -638,9 +638,7 @@ inline void esb_set_addr(void)
 }
 
 int esb_get_frequency(void) {
-	uint32_t channel;
-	esb_get_rf_channel(&channel);
-	return 2400UL + channel; // MHz
+	return 2400UL + esb_channel; // MHz
 }
 
 uint8_t esb_add_pair(uint64_t addr)
