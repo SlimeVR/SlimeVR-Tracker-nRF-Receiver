@@ -297,6 +297,10 @@ void esb_packet_stat(uint8_t tracker_id, uint8_t packet_number, uint8_t packet_i
 	}
 }
 
+uint8_t esb_get_last_rssi(uint8_t tracker_id) {
+	return last_rssi[tracker_id];
+}
+
 // TODO Split into multiple functions
 void event_handler(struct esb_evt const *event)
 {
@@ -444,7 +448,6 @@ void event_handler(struct esb_evt const *event)
 					uint32_t current_slot = tdma_get_slot(tdma_get_timer());
 					uint8_t current_window = tdma_get_window(current_slot);
 					esb_packet_stat(tracker_id, rx_payload.data[0], rx_payload.data[1], current_window == tracker_window);
-					
 				}
 			}
 		}

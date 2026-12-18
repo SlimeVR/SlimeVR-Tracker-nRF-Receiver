@@ -81,10 +81,18 @@ int64_t last_registration_sent = 0;
 // associate id and tracker address in legacy protocol
 static void packet_device_addr(uint8_t *report, uint16_t id) 
 {
-	report[0] = 255; // receiver packet 0
+	report[0] = ESB_PACKET_LEGACY_DEVICE_ADDRESS;
 	report[1] = id;
 	memcpy(&report[2], &stored_tracker_addr[id], 6);
 	memset(&report[8], 0, 8); // last 8 bytes unused
+}
+
+static void packet_rssi(uint8_t *report, uint16_t id) 
+{
+	report[0] = 0;
+	report[1] = ESB_PACKET_RSSI;
+	report[2] = id;
+	report[3] = esb_get_last_rssi(id);
 }
 
 static void send_report(struct k_work *work)
@@ -94,12 +102,11 @@ static void send_report(struct k_work *work)
 
 	bool have_reports = k_msgq_num_used_get(&reports) > 0;
 
-	if (!have_reports && k_uptime_get() - 100 < last_registration_sent) {
-		return; // send registrations only every 100ms
+	if (!have_reports && (current_esb_protocol_version() >= P_VERSION_TRANSITIONAL && k_uptime_get() - 100 < last_registration_sent)) {
+		return; // send registrations only every 100ms on v < 3
 	}
 
 	if (!atomic_test_and_set_bit(hid_ep_in_busy, HID_EP_BUSY_FLAG)) {
-		last_registration_sent = k_uptime_get();
 		int ret, wrote;
 		int buffer_index = 0;
 		struct report_t report;
@@ -112,13 +119,14 @@ static void send_report(struct k_work *work)
 				ret = k_msgq_get(&reports, &report, K_NO_WAIT);
 				if(ret < 0)
 					break;
-				memcpy(report_buffer, &report.data, report.length);
+				memcpy(&report_buffer[buffer_index], report.data, report.length);
 				buffer_index += report.length;
 			} else {
 				break;
 			}
 		}
 		if(current_esb_protocol_version() < P_VERSION_TRANSITIONAL) {
+			last_registration_sent = k_uptime_get();
 			// Pad remaining report slots with device addr
 			while(sizeof(report_buffer) - buffer_index >= 16) {
 				packet_device_addr(&report_buffer[buffer_index], sent_device_addr);
@@ -126,11 +134,17 @@ static void send_report(struct k_work *work)
 				buffer_index += 16;
 			}
 		} else {
-			// TODO : Pad with RSSI packets
+			// Pad with RSSI packets
+			while(sizeof(report_buffer) - buffer_index >= 4) {
+				packet_rssi(&report_buffer[buffer_index], sent_device_addr);
+				sent_device_addr = (sent_device_addr + 1) % MAX_TRACKERS;
+				buffer_index += 4;
+			}
 		}
 
 		if(buffer_index > 0) {
 			ret = hid_int_ep_write(hdev, report_buffer, buffer_index, &wrote);
+			// LOG_INF("Sending %d bytes, wrote %d bytes", buffer_index, wrote);
 
 			if (ret != 0) {
 				/*
