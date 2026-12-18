@@ -111,7 +111,7 @@ static void send_report(struct k_work *work)
 				ret = k_msgq_get(&reports, &report, K_NO_WAIT);
 				if(ret < 0)
 					break;
-				memcpy(report_buffer, &report.data, report.length);
+				memcpy(&report_buffer[buffer_index], report.data, report.length);
 				buffer_index += report.length;
 			} else {
 				break;
