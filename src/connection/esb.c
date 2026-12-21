@@ -455,11 +455,14 @@ void event_handler(struct esb_evt const *event)
 						}
 						if(rx_payload.data[1] != 1 && rx_payload.data[1] != 4)
 							rx_payload.data[16] = rx_payload.rssi;
-						hid_write_packet_n(rx_payload.data + 1, 16); // write to hid endpoint
+						if(current_esb_protocol_version() < P_VERSION_TRANSITIONAL)
+							hid_write_packet_n(rx_payload.data + 1, 16);
+						else
+							hid_write_packet_n(rx_payload.data, 17);
 					} else {
 						if(rx_payload.data[1] == 8)
 							rx_payload.data[3] = rx_payload.rssi;
-						hid_write_packet_n(rx_payload.data, rx_payload.length); // write to hid endpoint
+						hid_write_packet_n(rx_payload.data, rx_payload.length);
 					}
 				}
 				if(rx_payload.pipe == 3) {

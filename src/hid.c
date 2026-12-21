@@ -102,7 +102,7 @@ static void send_report(struct k_work *work)
 
 	bool have_reports = k_msgq_num_used_get(&reports) > 0;
 
-	if (!have_reports && (current_esb_protocol_version() >= P_VERSION_TRANSITIONAL && k_uptime_get() - 100 < last_registration_sent && esb_is_ready_to_send())) {
+	if (!have_reports && (current_esb_protocol_version() >= P_VERSION_TRANSITIONAL && k_uptime_get() - 100 < last_registration_sent && !esb_is_ready_to_send())) {
 		return; // send registrations only every 100ms on v < 3
 	}
 
@@ -143,7 +143,7 @@ static void send_report(struct k_work *work)
 		}
 
 		if(buffer_index > 0) {
-			ret = hid_int_ep_write(hdev, report_buffer, buffer_index, &wrote);
+			ret = hid_int_ep_write(hdev, report_buffer, sizeof(report_buffer), &wrote);
 			// LOG_INF("Sending %d bytes, wrote %d bytes", buffer_index, wrote);
 
 			if (ret != 0) {
