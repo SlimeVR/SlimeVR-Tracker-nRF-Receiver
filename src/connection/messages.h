@@ -41,15 +41,15 @@ enum esb_protocol_version {
     P_VERSION_MODERN = 4
 } __packed;
 
-typedef struct packet_server_hello {
+typedef struct packet_hello_dongle {
     uint8_t seq;
     uint8_t packet_id;
     enum esb_protocol_version protocol_version;
     enum server_type server_type;
-    unsigned int : 7;
     unsigned int flag_send_all : 1;
+    unsigned int : 7;
     uint64_t server_time;
-} __packed packet_server_hello_t;
+} __packed packet_hello_dongle_t;
 
 enum dongle_info_data_type {
     DATA_BASIC_INFO = 1,
@@ -66,7 +66,7 @@ typedef struct packet_dongle_info {
     uint8_t packet_id;
     enum dongle_info_data_type data_type;
     uint8_t data_length;
-    uint8_t data_array[59];
+    uint8_t data_array[60];
 } __packed packet_dongle_info_t;
 
 enum dongle_hardware_type {

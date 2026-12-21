@@ -40,7 +40,7 @@
 #define ESB_PACKET_DONGLE_CONNECT 201
 #define ESB_PACKET_DONGLE_CONNECT_REPLY 202
 #define ESB_PACKET_DONGLE_RECONNECT 203
-#define SERVER_PACKET_SERVER_HELLO 204
+#define SERVER_PACKET_HELLO_DONGLE 204
 #define SERVER_PACKET_DONGLE_INFO 205
 #define SERVER_PACKET_CLEAR_PAIRING 206
 #define SERVER_PACKET_SEND_TRACKERS_LIST 207
@@ -129,6 +129,8 @@ enum esb_dongle_state esb_get_state();
 void esb_remove_pair(uint8_t tracker_id);
 uint64_t esb_get_tracker_addr(uint8_t tracker_id);
 uint8_t esb_get_last_rssi(uint8_t tracker_id);
+void esb_ready_to_send();
+bool esb_is_ready_to_send();
 
 /*
  * Best channels and frequencies to use:

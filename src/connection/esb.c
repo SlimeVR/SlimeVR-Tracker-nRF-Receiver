@@ -69,6 +69,7 @@ static char __aligned(4) queue_buffers[MAX_TRACKERS][ESB_TRACKER_QUEUE_SIZE * si
 uint8_t last_rssi[MAX_TRACKERS] = {0};
 uint16_t all_packets_rcvd_ack;
 uint16_t all_packets_rcvd;
+static bool ready_to_send = false;
 
 struct con_stat {
 	uint16_t packets_received;
@@ -114,6 +115,23 @@ bool esb_wait_state_change(enum esb_dongle_state from_state, uint32_t timeout_ms
 enum esb_dongle_state esb_get_state() {
 	return dongle_state;
 }
+
+void esb_ready_timer_expired(struct k_timer *timer_id) {
+	esb_ready_to_send();
+}
+
+void esb_ready_to_send() {
+	if(!ready_to_send) {
+		ready_to_send = true;
+		LOG_INF("Ready to send data to the server");
+	}
+}
+
+bool esb_is_ready_to_send() {
+	return ready_to_send;
+}
+
+K_TIMER_DEFINE(esb_ready_timer, esb_ready_timer_expired, NULL);
 
 // Use this to generate ACK packet to send to tracker when we receive data from it
 // Ideally, it should return as fast as possible
@@ -415,32 +433,34 @@ void event_handler(struct esb_evt const *event)
 				if(tracker_window == TDMA_WRONG_WINDOW) // Tracker doesn't have a window, refuse its packets
 					break;
 				last_rssi[tracker_id] = rx_payload.rssi;
-				// Legacy packets
-				if (rx_payload.length >= 17 && rx_payload.data[1] < 8) {
-					if(rx_payload.data[1] == 3) { // status
-						// Fill in packet lost statistics in status packet
-						rx_payload.data[5] = statistics[tracker_id].packets_received;
-						rx_payload.data[6] = statistics[tracker_id].packets_lost;
-						rx_payload.data[7] = statistics[tracker_id].windows_hit;
-						rx_payload.data[8] = statistics[tracker_id].windows_missed;
-						// Received from the tracker
-						rx_payload.data[13] = statistics[tracker_id].repeat_packets;
-						rx_payload.data[14] = statistics[tracker_id].max_gap;
-						statistics[tracker_id].packets_lost = 0;
-						statistics[tracker_id].packets_received = 0;
-						statistics[tracker_id].windows_hit = 0;
-						statistics[tracker_id].windows_missed = 0;
-						statistics[tracker_id].repeat_packets = 0;
-						statistics[tracker_id].max_gap = 0;
-						statistics[tracker_id].max_rotation_gap = 0;
+				if(ready_to_send) {
+					// Legacy packets
+					if (rx_payload.length >= 17 && rx_payload.data[1] < 8) {
+						if(rx_payload.data[1] == 3) { // status
+							// Fill in packet lost statistics in status packet
+							rx_payload.data[5] = statistics[tracker_id].packets_received;
+							rx_payload.data[6] = statistics[tracker_id].packets_lost;
+							rx_payload.data[7] = statistics[tracker_id].windows_hit;
+							rx_payload.data[8] = statistics[tracker_id].windows_missed;
+							// Received from the tracker
+							rx_payload.data[13] = statistics[tracker_id].repeat_packets;
+							rx_payload.data[14] = statistics[tracker_id].max_gap;
+							statistics[tracker_id].packets_lost = 0;
+							statistics[tracker_id].packets_received = 0;
+							statistics[tracker_id].windows_hit = 0;
+							statistics[tracker_id].windows_missed = 0;
+							statistics[tracker_id].repeat_packets = 0;
+							statistics[tracker_id].max_gap = 0;
+							statistics[tracker_id].max_rotation_gap = 0;
+						}
+						if(rx_payload.data[1] != 1 && rx_payload.data[1] != 4)
+							rx_payload.data[16] = rx_payload.rssi;
+						hid_write_packet_n(rx_payload.data + 1, 16); // write to hid endpoint
+					} else {
+						if(rx_payload.data[1] == 8)
+							rx_payload.data[3] = rx_payload.rssi;
+						hid_write_packet_n(rx_payload.data, rx_payload.length); // write to hid endpoint
 					}
-					if(rx_payload.data[1] != 1 && rx_payload.data[1] != 4)
-						rx_payload.data[16] = rx_payload.rssi;
-					hid_write_packet_n(rx_payload.data + 1, 16); // write to hid endpoint
-				} else {
-					if(rx_payload.data[1] == 8)
-						rx_payload.data[3] = rx_payload.rssi;
-					hid_write_packet_n(rx_payload.data, rx_payload.length); // write to hid endpoint
 				}
 				if(rx_payload.pipe == 3) {
 					LOG_INF("Mesh retransmitt received packet %d, tracker %d", rx_payload.data[1], rx_payload.data[2]);
@@ -827,8 +847,10 @@ void scan_channels() {
 		if(found_channel != 255) {
 			LOG_INF("Found an empty channel %d (id %d)", ESB_ALLOWED_CHANNEL_BUNDLES[found_channel], found_channel);
 			use_channel(found_channel);
-			if(esb_get_state() == CHANNEL_ENERGY_SCAN)
+			if(esb_get_state() == CHANNEL_ENERGY_SCAN) {
+				k_timer_start(&esb_ready_timer,  K_MSEC(500), K_NO_WAIT);
 				esb_set_state(ACTIVE);
+			}
 		} else {
 			LOG_WRN("No empty channel found");
 		}

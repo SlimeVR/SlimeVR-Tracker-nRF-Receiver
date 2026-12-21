@@ -80,13 +80,13 @@ void msg_send_trackers_list(bool send_all) {
     }
 }
 
-void process_server_hello(uint8_t * data, int length) {
-    if(length < sizeof(packet_server_hello_t)) {
-        LOG_WRN("Too short SERVER HELLO (%d) packet: %d bytes", SERVER_PACKET_SERVER_HELLO, length);
+void process_hello_dongle(uint8_t * data, int length) {
+    if(length < sizeof(packet_hello_dongle_t)) {
+        LOG_WRN("Too short HELLO DONGLE (%d) packet: %d bytes", SERVER_PACKET_HELLO_DONGLE, length);
         return;
     }
-    packet_server_hello_t server_hello = *(packet_server_hello_t * ) &data[0];
-    LOG_INF("Server hello: protocol %d, server type: %d, flags: %d, time %llu", server_hello.protocol_version, server_hello.server_type, data[4], server_hello.server_time);
+    packet_hello_dongle_t server_hello = *(packet_hello_dongle_t * ) &data[0];
+    LOG_INF("Server hello: protocol %d, server type: %d, flags: (send all: %d), time %llu", server_hello.protocol_version, server_hello.server_type, server_hello.flag_send_all, server_hello.server_time);
     if(server_hello.flag_send_all || !sent_data) {
         protocol_version = MIN(target_protocol_version, server_hello.protocol_version);
         type_of_server = server_hello.server_type;
@@ -95,6 +95,7 @@ void process_server_hello(uint8_t * data, int length) {
         msg_send_trackers_list(false);
     }
     // TODO Time sync
+    esb_ready_to_send();
 }
 
 void process_clear_pairing(uint8_t * data, int length) {
@@ -113,8 +114,8 @@ void process_clear_pairing(uint8_t * data, int length) {
 void hid_dongle_message(uint8_t * data, int length) {
 	LOG_INF("Received data for dongle, packet %d", data[1]);
     switch(data[1]) {
-        case SERVER_PACKET_SERVER_HELLO:
-            process_server_hello(data, length);
+        case SERVER_PACKET_HELLO_DONGLE:
+            process_hello_dongle(data, length);
         break;
         case SERVER_PACKET_SEND_TRACKERS_LIST:
             msg_send_trackers_list(false);

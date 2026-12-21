@@ -102,7 +102,7 @@ static void send_report(struct k_work *work)
 
 	bool have_reports = k_msgq_num_used_get(&reports) > 0;
 
-	if (!have_reports && (current_esb_protocol_version() >= P_VERSION_TRANSITIONAL && k_uptime_get() - 100 < last_registration_sent)) {
+	if (!have_reports && (current_esb_protocol_version() >= P_VERSION_TRANSITIONAL && k_uptime_get() - 100 < last_registration_sent && esb_is_ready_to_send())) {
 		return; // send registrations only every 100ms on v < 3
 	}
 
@@ -125,7 +125,7 @@ static void send_report(struct k_work *work)
 				break;
 			}
 		}
-		if(current_esb_protocol_version() < P_VERSION_TRANSITIONAL) {
+		if(current_esb_protocol_version() < P_VERSION_TRANSITIONAL && esb_is_ready_to_send()) {
 			last_registration_sent = k_uptime_get();
 			// Pad remaining report slots with device addr
 			while(sizeof(report_buffer) - buffer_index >= 16) {
